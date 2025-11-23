@@ -28,6 +28,7 @@ import tkinter as tk
 import win32gui
 import win32process
 import win32con
+import win32api
 from mss import mss
 from PIL import Image
 
@@ -512,12 +513,13 @@ def get_window_rect_by_title(title_keywords: list, partial_match: bool = True) -
 
 def activate_window(hwnd: int) -> bool:
     """
-    Activate a window and bring it to the foreground.
+    Forcefully activate a window and bring it to the foreground.
     
-    This function:
-    1. Restores the window if it's minimized
-    2. Brings the window to the front (SetForegroundWindow)
-    3. Gives the window keyboard focus
+    This function uses multiple techniques to bypass Windows foreground lock:
+    1. ALT key simulation to gain foreground permission
+    2. AttachThreadInput to link with foreground thread
+    3. Multiple retries with different methods
+    4. Verification of success
     
     Args:
         hwnd: Window handle to activate
@@ -525,31 +527,112 @@ def activate_window(hwnd: int) -> bool:
     Returns:
         True if successful, False otherwise
     """
+    import ctypes
+    import win32api
+    import win32con
+    
     try:
-        # Check if window is minimized
+        print(f"  → Forcefully activating window (HWND={hwnd})...")
+        
+        # Step 1: Restore if minimized
         if win32gui.IsIconic(hwnd):
             print(f"  → Window is minimized, restoring...")
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-            time.sleep(0.2)  # Give time to restore
+            time.sleep(0.3)
         
-        # Bring window to foreground and give it focus
-        print(f"  → Activating window (HWND={hwnd})...")
-        win32gui.SetForegroundWindow(hwnd)
+        # Step 2: Try ALT key method (most reliable)
+        print(f"  → Method 1: ALT key simulation...")
+        try:
+            # Press ALT key to gain foreground permission
+            win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
+            time.sleep(0.05)
+            
+            # Activate window
+            win32gui.SetForegroundWindow(hwnd)
+            
+            # Release ALT key
+            time.sleep(0.05)
+            win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+            
+            # Verify
+            time.sleep(0.1)
+            if win32gui.GetForegroundWindow() == hwnd:
+                window_title = win32gui.GetWindowText(hwnd)
+                print(f"  ✓ Window activated (ALT method): '{window_title}'")
+                return True
+        except Exception as e:
+            print(f"  ⚠ ALT method failed: {e}")
         
-        # Verify it worked
-        time.sleep(0.1)
-        foreground_hwnd = win32gui.GetForegroundWindow()
+        # Step 3: Try AttachThreadInput method
+        print(f"  → Method 2: Thread attachment...")
+        try:
+            # Get foreground window thread
+            foreground_hwnd = win32gui.GetForegroundWindow()
+            if foreground_hwnd:
+                foreground_tid = win32process.GetWindowThreadProcessId(foreground_hwnd)[0]
+                target_tid = win32process.GetWindowThreadProcessId(hwnd)[0]
+                
+                # Attach threads
+                ctypes.windll.user32.AttachThreadInput(target_tid, foreground_tid, True)
+                
+                # Bring to front
+                win32gui.BringWindowToTop(hwnd)
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+                win32gui.SetForegroundWindow(hwnd)
+                
+                # Detach threads
+                ctypes.windll.user32.AttachThreadInput(target_tid, foreground_tid, False)
+                
+                # Verify
+                time.sleep(0.1)
+                if win32gui.GetForegroundWindow() == hwnd:
+                    window_title = win32gui.GetWindowText(hwnd)
+                    print(f"  ✓ Window activated (thread method): '{window_title}'")
+                    return True
+        except Exception as e:
+            print(f"  ⚠ Thread method failed: {e}")
         
-        if foreground_hwnd == hwnd:
-            window_title = win32gui.GetWindowText(hwnd)
-            print(f"  ✓ Window activated and focused: '{window_title}'")
-            return True
-        else:
-            print(f"  ⚠ Window may not be fully activated")
-            return False
+        # Step 4: Aggressive method - combine everything
+        print(f"  → Method 3: Combined aggressive approach...")
+        try:
+            # Press ALT
+            win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
+            
+            # Show and bring to top
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+            win32gui.BringWindowToTop(hwnd)
+            
+            # Set focus
+            win32gui.SetFocus(hwnd)
+            
+            # Set foreground
+            win32gui.SetForegroundWindow(hwnd)
+            
+            # Release ALT
+            win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+            
+            # Verify
+            time.sleep(0.15)
+            if win32gui.GetForegroundWindow() == hwnd:
+                window_title = win32gui.GetWindowText(hwnd)
+                print(f"  ✓ Window activated (combined method): '{window_title}'")
+                return True
+        except Exception as e:
+            print(f"  ⚠ Combined method failed: {e}")
+        
+        # Step 5: Last resort - flash window to notify user
+        print(f"  → All automatic methods failed, flashing window...")
+        try:
+            win32gui.FlashWindow(hwnd, True)
+            print(f"  ⚠ Window activation failed, but window is flashing")
+            print(f"  💡 User attention required - please click the window")
+        except:
+            pass
+        
+        return False
             
     except Exception as e:
-        print(f"  ✗ ERROR: Failed to activate window")
+        print(f"  ✗ ERROR: Complete failure to activate window")
         print(f"    Exception: {type(e).__name__}: {e}")
         return False
 
