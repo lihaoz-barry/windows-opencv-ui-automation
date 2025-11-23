@@ -27,6 +27,10 @@ import pyautogui
 import tkinter as tk
 import win32gui
 import win32process
+import win32con
+import win32api
+from mss import mss
+from PIL import Image
 
 
 # Enable DPI awareness for high-resolution screenshots on Windows
@@ -99,7 +103,7 @@ COMET_CONFIG = AppConfig(
     registry_subkey=r"Software\Microsoft\Windows\CurrentVersion\App Paths\comet.exe",
     fallback_path=r"C:\Users\Barry\AppData\Local\Perplexity\Comet\Application\comet.exe",
     logo_filename="comet_Assistant_Unactive.png",
-    match_threshold=0.8,
+    match_threshold=0.3,  # Lower threshold for fuzzy matching
     is_console_app=False,
     check_child_processes=True,  # Chromium multi-process architecture
     window_title_keywords=["Comet", "Perplexity"]  # Fallback: search by title
@@ -432,7 +436,7 @@ def get_window_rect_from_pid(pid: int, check_children: bool = False) -> Optional
     return found_rect
 
 
-def get_window_rect_by_title(title_keywords: list, partial_match: bool = True) -> Optional[Tuple[int, int, int, int]]:
+def get_window_rect_by_title(title_keywords: list, partial_match: bool = True) -> Optional[Tuple[int, Tuple[int, int, int, int]]]:
     """
     Find a window by searching for keywords in the window title.
     
@@ -444,7 +448,7 @@ def get_window_rect_by_title(title_keywords: list, partial_match: bool = True) -
         partial_match: If True, match if ANY keyword is found; if False, match ALL keywords
         
     Returns:
-        Window rectangle (left, top, right, bottom) or None if not found
+        Tuple of (hwnd, rect) or None if not found
     """
     print(f"→ Searching for window by title keywords: {title_keywords}")
     
@@ -504,7 +508,133 @@ def get_window_rect_by_title(title_keywords: list, partial_match: bool = True) -
     if len(found_windows) > 1:
         print(f"  ℹ Note: Found {len(found_windows)} matching windows, using first one")
     
-    return window['rect']
+    return (window['hwnd'], window['rect'])
+
+
+def activate_window(hwnd: int) -> bool:
+    """
+    Forcefully activate a window and bring it to the foreground.
+    
+    This function uses multiple techniques to bypass Windows foreground lock:
+    1. ALT key simulation to gain foreground permission
+    2. AttachThreadInput to link with foreground thread
+    3. Multiple retries with different methods
+    4. Verification of success
+    
+    Args:
+        hwnd: Window handle to activate
+        
+    Returns:
+        True if successful, False otherwise
+    """
+    import ctypes
+    import win32api
+    import win32con
+    
+    try:
+        print(f"  → Forcefully activating window (HWND={hwnd})...")
+        
+        # Step 1: Restore if minimized
+        if win32gui.IsIconic(hwnd):
+            print(f"  → Window is minimized, restoring...")
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            time.sleep(0.3)
+        
+        # Step 2: Try ALT key method (most reliable)
+        print(f"  → Method 1: ALT key simulation...")
+        try:
+            # Press ALT key to gain foreground permission
+            win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
+            time.sleep(0.05)
+            
+            # Activate window
+            win32gui.SetForegroundWindow(hwnd)
+            
+            # Release ALT key
+            time.sleep(0.05)
+            win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+            
+            # Verify
+            time.sleep(0.1)
+            if win32gui.GetForegroundWindow() == hwnd:
+                window_title = win32gui.GetWindowText(hwnd)
+                print(f"  ✓ Window activated (ALT method): '{window_title}'")
+                return True
+        except Exception as e:
+            print(f"  ⚠ ALT method failed: {e}")
+        
+        # Step 3: Try AttachThreadInput method
+        print(f"  → Method 2: Thread attachment...")
+        try:
+            # Get foreground window thread
+            foreground_hwnd = win32gui.GetForegroundWindow()
+            if foreground_hwnd:
+                foreground_tid = win32process.GetWindowThreadProcessId(foreground_hwnd)[0]
+                target_tid = win32process.GetWindowThreadProcessId(hwnd)[0]
+                
+                # Attach threads
+                ctypes.windll.user32.AttachThreadInput(target_tid, foreground_tid, True)
+                
+                # Bring to front
+                win32gui.BringWindowToTop(hwnd)
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+                win32gui.SetForegroundWindow(hwnd)
+                
+                # Detach threads
+                ctypes.windll.user32.AttachThreadInput(target_tid, foreground_tid, False)
+                
+                # Verify
+                time.sleep(0.1)
+                if win32gui.GetForegroundWindow() == hwnd:
+                    window_title = win32gui.GetWindowText(hwnd)
+                    print(f"  ✓ Window activated (thread method): '{window_title}'")
+                    return True
+        except Exception as e:
+            print(f"  ⚠ Thread method failed: {e}")
+        
+        # Step 4: Aggressive method - combine everything
+        print(f"  → Method 3: Combined aggressive approach...")
+        try:
+            # Press ALT
+            win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
+            
+            # Show and bring to top
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+            win32gui.BringWindowToTop(hwnd)
+            
+            # Set focus
+            win32gui.SetFocus(hwnd)
+            
+            # Set foreground
+            win32gui.SetForegroundWindow(hwnd)
+            
+            # Release ALT
+            win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+            
+            # Verify
+            time.sleep(0.15)
+            if win32gui.GetForegroundWindow() == hwnd:
+                window_title = win32gui.GetWindowText(hwnd)
+                print(f"  ✓ Window activated (combined method): '{window_title}'")
+                return True
+        except Exception as e:
+            print(f"  ⚠ Combined method failed: {e}")
+        
+        # Step 5: Last resort - flash window to notify user
+        print(f"  → All automatic methods failed, flashing window...")
+        try:
+            win32gui.FlashWindow(hwnd, True)
+            print(f"  ⚠ Window activation failed, but window is flashing")
+            print(f"  💡 User attention required - please click the window")
+        except:
+            pass
+        
+        return False
+            
+    except Exception as e:
+        print(f"  ✗ ERROR: Complete failure to activate window")
+        print(f"    Exception: {type(e).__name__}: {e}")
+        return False
 
 
 def _is_candidate_window(hwnd: int) -> bool:
@@ -884,9 +1014,10 @@ def main(app_mode: str = "cmd"):
         if config.window_title_keywords:
             print()
             print(f"💡 PID-based search failed. Trying fallback: window title search...")
-            rect = get_window_rect_by_title(config.window_title_keywords)
+            result = get_window_rect_by_title(config.window_title_keywords)
             
-            if rect:
+            if result:
+                hwnd, rect = result
                 print(f"✓ Found window using title fallback!")
             else:
                 print(f"✗ Title-based search also failed")
@@ -899,6 +1030,15 @@ def main(app_mode: str = "cmd"):
     left, top, right, bottom = rect
     print(f"✓ Window found: ({left}, {top}, {right}, {bottom})")
     print(f"  Size: {right - left}x{bottom - top}")
+    print()
+    
+    # Step 3.5: Activate window (bring to front and focus)
+    print(f"[3.5/5] Activating {config.app_name} window...")
+    if 'hwnd' in locals():  # If we have HWND from title search
+        activate_window(hwnd)
+    else:
+        # If found by PID, we need to get HWND first
+        print("  ℹ Window found by PID, HWND not available for activation")
     print()
     
     # Step 4: Show red border overlay
@@ -923,13 +1063,28 @@ def main(app_mode: str = "cmd"):
         screenshot_filename = f"{app_name_safe}_{timestamp}.png"
         screenshot_path = screenshots_dir / screenshot_filename
         
-        # Take screenshot of the window region
+        # Get window region
         left, top, right, bottom = rect
         width = right - left
         height = bottom - top
         
         print(f"  → Capturing region ({left}, {top}, {width}, {height})...")
-        screenshot = pyautogui.screenshot(region=(left, top, width, height))
+        
+        # Use MSS for better multi-monitor support
+        with mss() as sct:
+            # Define monitor region
+            monitor = {
+                "left": left,
+                "top": top,
+                "width": width,
+                "height": height
+            }
+            
+            # Capture screenshot
+            sct_img = sct.grab(monitor)
+            
+            # Convert to PIL Image (MSS uses BGRA format)
+            screenshot = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
         
         # Get actual captured resolution
         actual_width, actual_height = screenshot.size
