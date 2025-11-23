@@ -27,6 +27,9 @@ import pyautogui
 import tkinter as tk
 import win32gui
 import win32process
+import win32con
+from mss import mss
+from PIL import Image
 
 
 # Enable DPI awareness for high-resolution screenshots on Windows
@@ -99,7 +102,7 @@ COMET_CONFIG = AppConfig(
     registry_subkey=r"Software\Microsoft\Windows\CurrentVersion\App Paths\comet.exe",
     fallback_path=r"C:\Users\Barry\AppData\Local\Perplexity\Comet\Application\comet.exe",
     logo_filename="comet_Assistant_Unactive.png",
-    match_threshold=0.8,
+    match_threshold=0.3,  # Lower threshold for fuzzy matching
     is_console_app=False,
     check_child_processes=True,  # Chromium multi-process architecture
     window_title_keywords=["Comet", "Perplexity"]  # Fallback: search by title
@@ -432,7 +435,7 @@ def get_window_rect_from_pid(pid: int, check_children: bool = False) -> Optional
     return found_rect
 
 
-def get_window_rect_by_title(title_keywords: list, partial_match: bool = True) -> Optional[Tuple[int, int, int, int]]:
+def get_window_rect_by_title(title_keywords: list, partial_match: bool = True) -> Optional[Tuple[int, Tuple[int, int, int, int]]]:
     """
     Find a window by searching for keywords in the window title.
     
@@ -444,7 +447,7 @@ def get_window_rect_by_title(title_keywords: list, partial_match: bool = True) -
         partial_match: If True, match if ANY keyword is found; if False, match ALL keywords
         
     Returns:
-        Window rectangle (left, top, right, bottom) or None if not found
+        Tuple of (hwnd, rect) or None if not found
     """
     print(f"→ Searching for window by title keywords: {title_keywords}")
     
@@ -504,7 +507,51 @@ def get_window_rect_by_title(title_keywords: list, partial_match: bool = True) -
     if len(found_windows) > 1:
         print(f"  ℹ Note: Found {len(found_windows)} matching windows, using first one")
     
-    return window['rect']
+    return (window['hwnd'], window['rect'])
+
+
+def activate_window(hwnd: int) -> bool:
+    """
+    Activate a window and bring it to the foreground.
+    
+    This function:
+    1. Restores the window if it's minimized
+    2. Brings the window to the front (SetForegroundWindow)
+    3. Gives the window keyboard focus
+    
+    Args:
+        hwnd: Window handle to activate
+        
+    Returns:
+        True if successful, False otherwise
+    """
+    try:
+        # Check if window is minimized
+        if win32gui.IsIconic(hwnd):
+            print(f"  → Window is minimized, restoring...")
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            time.sleep(0.2)  # Give time to restore
+        
+        # Bring window to foreground and give it focus
+        print(f"  → Activating window (HWND={hwnd})...")
+        win32gui.SetForegroundWindow(hwnd)
+        
+        # Verify it worked
+        time.sleep(0.1)
+        foreground_hwnd = win32gui.GetForegroundWindow()
+        
+        if foreground_hwnd == hwnd:
+            window_title = win32gui.GetWindowText(hwnd)
+            print(f"  ✓ Window activated and focused: '{window_title}'")
+            return True
+        else:
+            print(f"  ⚠ Window may not be fully activated")
+            return False
+            
+    except Exception as e:
+        print(f"  ✗ ERROR: Failed to activate window")
+        print(f"    Exception: {type(e).__name__}: {e}")
+        return False
 
 
 def _is_candidate_window(hwnd: int) -> bool:
@@ -884,9 +931,10 @@ def main(app_mode: str = "cmd"):
         if config.window_title_keywords:
             print()
             print(f"💡 PID-based search failed. Trying fallback: window title search...")
-            rect = get_window_rect_by_title(config.window_title_keywords)
+            result = get_window_rect_by_title(config.window_title_keywords)
             
-            if rect:
+            if result:
+                hwnd, rect = result
                 print(f"✓ Found window using title fallback!")
             else:
                 print(f"✗ Title-based search also failed")
@@ -899,6 +947,15 @@ def main(app_mode: str = "cmd"):
     left, top, right, bottom = rect
     print(f"✓ Window found: ({left}, {top}, {right}, {bottom})")
     print(f"  Size: {right - left}x{bottom - top}")
+    print()
+    
+    # Step 3.5: Activate window (bring to front and focus)
+    print(f"[3.5/5] Activating {config.app_name} window...")
+    if 'hwnd' in locals():  # If we have HWND from title search
+        activate_window(hwnd)
+    else:
+        # If found by PID, we need to get HWND first
+        print("  ℹ Window found by PID, HWND not available for activation")
     print()
     
     # Step 4: Show red border overlay
@@ -923,13 +980,28 @@ def main(app_mode: str = "cmd"):
         screenshot_filename = f"{app_name_safe}_{timestamp}.png"
         screenshot_path = screenshots_dir / screenshot_filename
         
-        # Take screenshot of the window region
+        # Get window region
         left, top, right, bottom = rect
         width = right - left
         height = bottom - top
         
         print(f"  → Capturing region ({left}, {top}, {width}, {height})...")
-        screenshot = pyautogui.screenshot(region=(left, top, width, height))
+        
+        # Use MSS for better multi-monitor support
+        with mss() as sct:
+            # Define monitor region
+            monitor = {
+                "left": left,
+                "top": top,
+                "width": width,
+                "height": height
+            }
+            
+            # Capture screenshot
+            sct_img = sct.grab(monitor)
+            
+            # Convert to PIL Image (MSS uses BGRA format)
+            screenshot = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
         
         # Get actual captured resolution
         actual_width, actual_height = screenshot.size
