@@ -18,6 +18,8 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Optional, Tuple
+import argparse
+import winreg
 
 import cv2
 import numpy as np
@@ -40,6 +42,184 @@ if sys.platform == "win32":
         print(f"⚠ Could not enable DPI awareness: {e}")
         pass
 
+
+# ============================================================================
+# APPLICATION CONFIGURATION
+# ============================================================================
+
+class AppConfig:
+    """Configuration for different applications to automate"""
+    
+    def __init__(
+        self,
+        app_name: str,
+        app_command: Optional[str] = None,
+        registry_subkey: Optional[str] = None,
+        fallback_path: Optional[str] = None,
+        logo_filename: str = "logo.png",
+        match_threshold: float = 0.8,
+        is_console_app: bool = True,
+        check_child_processes: bool = False,
+        window_title_keywords: Optional[list] = None
+    ):
+        """
+        Args:
+            app_name: Display name of the application
+            app_command: Simple command if no path needed (e.g. "cmd.exe")
+            registry_subkey: Registry path to find the application
+            fallback_path: Hardcoded fallback path
+            logo_filename: Template image filename to match
+            match_threshold: Matching confidence threshold (0.0 to 1.0)
+            is_console_app: True for console apps (cmd), False for GUI apps (Comet)
+            check_child_processes: True for multi-process apps (Chrome/Chromium browsers)
+            window_title_keywords: Keywords to find window by title (fallback for single-instance apps)
+        """
+        self.app_name = app_name
+        self.app_command = app_command
+        self.registry_subkey = registry_subkey
+        self.fallback_path = fallback_path
+        self.logo_filename = logo_filename
+        self.match_threshold = match_threshold
+        self.is_console_app = is_console_app
+        self.check_child_processes = check_child_processes
+        self.window_title_keywords = window_title_keywords
+
+
+# Predefined configurations
+CMD_CONFIG = AppConfig(
+    app_name="Command Prompt",
+    app_command="cmd.exe",
+    logo_filename="logo.png",
+    match_threshold=0.8,
+    is_console_app=True
+)
+
+COMET_CONFIG = AppConfig(
+    app_name="Comet Browser",
+    registry_subkey=r"Software\Microsoft\Windows\CurrentVersion\App Paths\comet.exe",
+    fallback_path=r"C:\Users\Barry\AppData\Local\Perplexity\Comet\Application\comet.exe",
+    logo_filename="comet_Assistant_Unactive.png",
+    match_threshold=0.8,
+    is_console_app=False,
+    check_child_processes=True,  # Chromium multi-process architecture
+    window_title_keywords=["Comet", "Perplexity"]  # Fallback: search by title
+)
+
+# Config registry
+CONFIGS = {
+    "cmd": CMD_CONFIG,
+    "comet": COMET_CONFIG
+}
+
+
+
+# ============================================================================
+# APPLICATION DISCOVERY AND LAUNCH
+# ============================================================================
+
+def get_application_path(config: AppConfig) -> Optional[str]:
+    """
+    Find the application executable path.
+    
+    For simple commands (like cmd.exe), returns the command directly.
+    For registry-based apps, searches registry and fallback paths.
+    
+    Args:
+        config: AppConfig with search parameters
+        
+    Returns:
+        Path to executable or command string, None if not found
+    """
+    # If it's a simple command, return it directly
+    if config.app_command:
+        print(f"→ Using system command: {config.app_command}")
+        return config.app_command
+    
+    # Otherwise, search registry and fallback paths
+    print(f"→ Searching for {config.app_name}...")
+    
+    if config.registry_subkey:
+        registry_paths = [
+            (winreg.HKEY_CURRENT_USER, config.registry_subkey),
+            (winreg.HKEY_LOCAL_MACHINE, config.registry_subkey)
+        ]
+        
+        # Try registry lookups
+        for hkey, subkey in registry_paths:
+            try:
+                with winreg.OpenKey(hkey, subkey) as key:
+                    path, _ = winreg.QueryValueEx(key, "")
+                    if path and Path(path).exists():
+                        print(f"  ✓ Found in registry: {path}")
+                        return path
+            except FileNotFoundError:
+                continue
+            except Exception as e:
+                print(f"  ⚠ Registry error: {e}")
+    
+    # Try fallback path
+    if config.fallback_path and Path(config.fallback_path).exists():
+        print(f"  ✓ Found at fallback location: {config.fallback_path}")
+        return config.fallback_path
+    
+    print(f"  ✗ {config.app_name} not found in registry or fallback location")
+    return None
+
+
+def launch_application(app_path: str, config: AppConfig) -> int:
+    """
+    Launch an application and return its PID.
+    
+    Args:
+        app_path: Path to executable or command string
+        config: AppConfig with launch parameters
+        
+    Returns:
+        Process ID of launched application
+        
+    Raises:
+        Exception if launch fails
+    """
+    try:
+        print(f"→ Attempting to launch {config.app_name}...")
+        
+        if config.is_console_app:
+            # Use CREATE_NEW_CONSOLE for console applications
+            CREATE_NEW_CONSOLE = 0x00000010
+            proc = subprocess.Popen(
+                [app_path],
+                creationflags=CREATE_NEW_CONSOLE
+            )
+        else:
+            # Use DETACHED_PROCESS for GUI applications
+            DETACHED_PROCESS = 0x00000008
+            proc = subprocess.Popen(
+                [app_path],
+                creationflags=DETACHED_PROCESS
+            )
+        
+        pid = proc.pid
+        print(f"✓ Successfully launched {config.app_name}, PID = {pid}")
+        print(f"  A new {config.app_name} window should now be visible")
+        return pid
+    except FileNotFoundError as e:
+        print(f"✗ ERROR: {app_path} not found in system PATH")
+        print(f"  Exception type: {type(e).__name__}")
+        print(f"  Details: {e}")
+        raise
+    except PermissionError as e:
+        print(f"✗ ERROR: Permission denied when launching {config.app_name}")
+        print(f"  Exception type: {type(e).__name__}")
+        print(f"  Details: {e}")
+        raise
+    except Exception as e:
+        print(f"✗ ERROR: Unexpected error when launching {config.app_name}")
+        print(f"  Exception type: {type(e).__name__}")
+        print(f"  Details: {e}")
+        import traceback
+        print(f"  Stack trace:")
+        traceback.print_exc()
+        raise
 
 
 def launch_cmd() -> int:
@@ -88,40 +268,109 @@ def launch_cmd() -> int:
         raise
 
 
-def _is_candidate_window(hwnd: int) -> bool:
+def get_child_processes(parent_pid: int) -> list:
     """
-    Check if a window handle is a candidate for our PID lookup.
-    Returns True if the window is visible, not minimized, and has non-zero size.
+    Get all child process IDs of a parent process.
+    
+    This is crucial for multi-process applications like Chrome/Chromium browsers
+    where the main process spawns child processes that own the actual windows.
+    
+    Args:
+        parent_pid: Parent process ID
+        
+    Returns:
+        List of child process IDs (including the parent itself)
     """
-    if not win32gui.IsWindowVisible(hwnd):
-        return False
+    import ctypes
+    from ctypes import wintypes
     
-    if win32gui.IsIconic(hwnd):  # IsIconic returns True if minimized
-        return False
+    # Windows API functions
+    CreateToolhelp32Snapshot = ctypes.windll.kernel32.CreateToolhelp32Snapshot
+    Process32First = ctypes.windll.kernel32.Process32First
+    Process32Next = ctypes.windll.kernel32.Process32Next
+    CloseHandle = ctypes.windll.kernel32.CloseHandle
     
-    # Check if window has non-zero size
+    TH32CS_SNAPPROCESS = 0x00000002
+    
+    class PROCESSENTRY32(ctypes.Structure):
+        _fields_ = [
+            ('dwSize', wintypes.DWORD),
+            ('cntUsage', wintypes.DWORD),
+            ('th32ProcessID', wintypes.DWORD),
+            ('th32DefaultHeapID', ctypes.POINTER(wintypes.ULONG)),
+            ('th32ModuleID', wintypes.DWORD),
+            ('cntThreads', wintypes.DWORD),
+            ('th32ParentProcessID', wintypes.DWORD),
+            ('pcPriClassBase', wintypes.LONG),
+            ('dwFlags', wintypes.DWORD),
+            ('szExeFile', ctypes.c_char * 260)
+        ]
+    
+    # Create snapshot of all processes
+    snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snapshot == -1:
+        print(f"  ⚠ Failed to create process snapshot")
+        return [parent_pid]
+    
     try:
-        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-        if right - left <= 0 or bottom - top <= 0:
-            return False
-    except Exception:
-        return False
-    
-    return True
+        process_list = [parent_pid]  # Include parent itself
+        pe32 = PROCESSENTRY32()
+        pe32.dwSize = ctypes.sizeof(PROCESSENTRY32)
+        
+        # Get first process
+        if not Process32First(snapshot, ctypes.byref(pe32)):
+            return process_list
+        
+        # Find all child processes
+        while True:
+            if pe32.th32ParentProcessID == parent_pid:
+                child_pid = pe32.th32ProcessID
+                process_list.append(child_pid)
+                # Recursively find children of children
+                grandchildren = get_child_processes(child_pid)
+                for grandchild in grandchildren:
+                    if grandchild not in process_list and grandchild != child_pid:
+                        process_list.append(grandchild)
+            
+            # Get next process
+            if not Process32Next(snapshot, ctypes.byref(pe32)):
+                break
+        
+        return process_list
+        
+    finally:
+        CloseHandle(snapshot)
 
 
-def get_window_rect_from_pid(pid: int) -> Optional[Tuple[int, int, int, int]]:
+def get_window_rect_from_pid(pid: int, check_children: bool = False) -> Optional[Tuple[int, int, int, int]]:
     """
     Use Win32 APIs (pywin32) to find a visible, non-minimized top-level window
     whose process ID matches `pid`.
+    
+    For multi-process applications (like Chrome/Chromium browsers), set check_children=True
+    to also search child processes.
+    
+    Args:
+        pid: Target process ID
+        check_children: If True, also check child processes for windows
+        
     Return (left, top, right, bottom) in screen coordinates, or None if not found.
     """
+    # Get list of PIDs to check
+    if check_children:
+        print(f"  → Searching for windows in process tree (parent + children)...")
+        pids_to_check = get_child_processes(pid)
+        print(f"  → Found {len(pids_to_check)} processes in tree: {pids_to_check[:5]}{'...' if len(pids_to_check) > 5 else ''}")
+    else:
+        pids_to_check = [pid]
+    
     found_rect = None
     windows_checked = 0
     candidate_windows = 0
+    matching_pid = None
     
     def enum_callback(hwnd, _):
-        nonlocal found_rect, windows_checked, candidate_windows
+        nonlocal found_rect, windows_checked, candidate_windows, matching_pid
         windows_checked += 1
         
         if not _is_candidate_window(hwnd):
@@ -133,12 +382,18 @@ def get_window_rect_from_pid(pid: int) -> Optional[Tuple[int, int, int, int]]:
             # Get the process ID for this window
             _, window_pid = win32process.GetWindowThreadProcessId(hwnd)
             
-            if window_pid == pid:
+            if window_pid in pids_to_check:
                 # Found our window!
                 rect = win32gui.GetWindowRect(hwnd)
                 found_rect = rect
+                matching_pid = window_pid
                 window_title = win32gui.GetWindowText(hwnd)
-                print(f"  ✓ Found matching window (HWND={hwnd}, Title='{window_title}')")
+                
+                pid_info = f"PID={window_pid}"
+                if window_pid != pid:
+                    pid_info += f" (child of {pid})"
+                
+                print(f"  ✓ Found matching window (HWND={hwnd}, {pid_info}, Title='{window_title}')")
                 return False  # Stop enumeration
         except Exception as e:
             print(f"  ⚠ Error checking window HWND={hwnd}: {e}")
@@ -163,6 +418,11 @@ def get_window_rect_from_pid(pid: int) -> Optional[Tuple[int, int, int, int]]:
     
     if found_rect is None:
         print(f"✗ ERROR: Could not find window for PID {pid}")
+        if not check_children:
+            print(f"  💡 Tip: This might be a multi-process application.")
+            print(f"     Try enabling child process search.")
+        else:
+            print(f"  Checked {len(pids_to_check)} processes in the process tree")
         print(f"  Possible reasons:")
         print(f"  - Window hasn't been created yet (try increasing wait time)")
         print(f"  - Window was closed immediately after launch")
@@ -170,6 +430,111 @@ def get_window_rect_from_pid(pid: int) -> Optional[Tuple[int, int, int, int]]:
         return None
     
     return found_rect
+
+
+def get_window_rect_by_title(title_keywords: list, partial_match: bool = True) -> Optional[Tuple[int, int, int, int]]:
+    """
+    Find a window by searching for keywords in the window title.
+    
+    This is a fallback method for applications that use single-instance mode,
+    where the launched process might exit and windows are created by existing instances.
+    
+    Args:
+        title_keywords: List of keywords to search for in window title (case-insensitive)
+        partial_match: If True, match if ANY keyword is found; if False, match ALL keywords
+        
+    Returns:
+        Window rectangle (left, top, right, bottom) or None if not found
+    """
+    print(f"→ Searching for window by title keywords: {title_keywords}")
+    
+    found_windows = []
+    
+    def enum_callback(hwnd, _):
+        if not _is_candidate_window(hwnd):
+            return True
+        
+        try:
+            title = win32gui.GetWindowText(hwnd).lower()
+            
+            # Check if keywords match
+            if partial_match:
+                # ANY keyword matches
+                if any(keyword.lower() in title for keyword in title_keywords):
+                    rect = win32gui.GetWindowRect(hwnd)
+                    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                    found_windows.append({
+                        'hwnd': hwnd,
+                        'title': win32gui.GetWindowText(hwnd),
+                        'rect': rect,
+                        'pid': pid
+                    })
+            else:
+                # ALL keywords must match
+                if all(keyword.lower() in title for keyword in title_keywords):
+                    rect = win32gui.GetWindowRect(hwnd)
+                    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                    found_windows.append({
+                        'hwnd': hwnd,
+                        'title': win32gui.GetWindowText(hwnd),
+                        'rect': rect,
+                        'pid': pid
+                    })
+        except:
+            pass
+        
+        return True
+    
+    try:
+        win32gui.EnumWindows(enum_callback, None)
+    except Exception as e:
+        print(f"✗ ERROR: Window enumeration failed: {e}")
+        return None
+    
+    if not found_windows:
+        print(f"  ✗ No windows found matching keywords: {title_keywords}")
+        return None
+    
+    # If multiple windows found, prefer the most recently active one
+    # For now, just take the first one
+    window = found_windows[0]
+    
+    print(f"  ✓ Found window: HWND={window['hwnd']}, Title='{window['title']}', PID={window['pid']}")
+    
+    if len(found_windows) > 1:
+        print(f"  ℹ Note: Found {len(found_windows)} matching windows, using first one")
+    
+    return window['rect']
+
+
+def _is_candidate_window(hwnd: int) -> bool:
+    """
+    Check if a window handle is a candidate for our PID lookup.
+    Returns True if the window is visible, not minimized, and has non-zero size.
+    
+    Note: Allows negative coordinates for multi-monitor setups where secondary
+    monitors can have negative x/y positions.
+    """
+    if not win32gui.IsWindowVisible(hwnd):
+        return False
+    
+    if win32gui.IsIconic(hwnd):  # IsIconic returns True if minimized
+        return False
+    
+    # Check if window has non-zero size (width and height)
+    # Allow negative coordinates for multi-monitor setups
+    try:
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        width = right - left
+        height = bottom - top
+        
+        # Only check that width and height are positive
+        if width <= 0 or height <= 0:
+            return False
+    except Exception:
+        return False
+    
+    return True
 
 
 def show_highlight_overlay(rect: Tuple[int, int, int, int], duration: float = 2.0) -> None:
@@ -429,17 +794,32 @@ def check_dependencies():
     return True
 
 
-def main():
+def main(app_mode: str = "cmd"):
     """
-    Main demonstration workflow:
-    1. Check dependencies
-    2. Launch cmd.exe and get PID
-    3. Find the cmd.exe window using PID
-    4. Show red border overlay
-    5. Attempt placeholder template matching
+    Main demonstration workflow with configurable application.
+    
+    Args:
+        app_mode: Application mode - "cmd" or "comet" (default: "cmd")
+    
+    Workflow:
+        1. Check dependencies
+        2. Get application configuration
+        3. Find and launch application
+        4. Find application window using PID
+        5. Show red border overlay
+        6. Take screenshot
+        7. Perform template matching
+        8. Move mouse to pattern location
     """
+    # Get configuration for the selected app
+    config = CONFIGS.get(app_mode)
+    if not config:
+        print(f"✗ ERROR: Unknown application mode '{app_mode}'")
+        print(f"  Available modes: {list(CONFIGS.keys())}")
+        return
+    
     print("=" * 60)
-    print("Windows Image-based UI Automation Demo")
+    print(f"Windows Image-based UI Automation - {config.app_name}")
     print("=" * 60)
     print()
     
@@ -450,34 +830,69 @@ def main():
         print("=" * 60)
         return
     
-    # Step 1: Launch cmd.exe
-    print("[1/4] Launching cmd.exe...")
-    pid = launch_cmd()
+    # Step 1: Find application path
+    print(f"[1/5] Locating {config.app_name}...")
+    app_path = get_application_path(config)
+    
+    if not app_path:
+        print(f"\n✗ ERROR: Could not find {config.app_name}")
+        print("=" * 60)
+        return
+    
+    print()
+    
+    # Step 2: Launch application
+    print(f"[2/5] Launching {config.app_name}...")
+    try:
+        pid = launch_application(app_path, config)
+    except Exception as e:
+        print(f"\n✗ Failed to launch {config.app_name}: {e}")
+        return
     
     # Wait for window to be created
-    wait_time = 2.0
+    # GUI applications like browsers need more time to create windows
+    wait_time = 5.0 if not config.is_console_app else 2.0
     print(f"→ Waiting {wait_time} seconds for window creation...")
     time.sleep(wait_time)
     print()
     
-    # Step 2: Find window rectangle (with retry)
-    print("[2/4] Finding cmd.exe window...")
+    # Step 3: Find window rectangle (with retry)
+    print(f"[3/5] Finding {config.app_name} window...")
     rect = None
-    max_retries = 3
+    max_retries = 5 if config.check_child_processes else 3
     
     for attempt in range(1, max_retries + 1):
         print(f"  Attempt {attempt}/{max_retries}...")
-        rect = get_window_rect_from_pid(pid)
+        
+        # For multi-process apps, give extra time for child processes to spawn
+        if config.check_child_processes and attempt == 1:
+            print(f"  → Waiting extra 3 seconds for child processes to spawn...")
+            time.sleep(3.0)
+        
+        rect = get_window_rect_from_pid(pid, check_children=config.check_child_processes)
         
         if rect is not None:
             break
         
         if attempt < max_retries:
-            print(f"  → Retrying in 1 second...")
-            time.sleep(1.0)
+            retry_wait = 2.0 if config.check_child_processes else 1.0
+            print(f"  → Retrying in {retry_wait} second(s)...")
+            time.sleep(retry_wait)
     
     if rect is None:
-        print("✗ Could not find window for cmd.exe after all retries")
+        # Try fallback: search by window title
+        if config.window_title_keywords:
+            print()
+            print(f"💡 PID-based search failed. Trying fallback: window title search...")
+            rect = get_window_rect_by_title(config.window_title_keywords)
+            
+            if rect:
+                print(f"✓ Found window using title fallback!")
+            else:
+                print(f"✗ Title-based search also failed")
+    
+    if rect is None:
+        print(f"✗ Could not find window for {config.app_name} after all attempts")
         print("  The window may not have been created yet, or was closed.")
         return
     
@@ -486,14 +901,14 @@ def main():
     print(f"  Size: {right - left}x{bottom - top}")
     print()
     
-    # Step 3: Show red border overlay
-    print("[3/4] Showing smooth fading red border overlay...")
-    print("  → Watch the cmd.exe window - a smooth pulsing red border will appear!")
-    show_highlight_overlay(rect, duration=2.0)  # 2 seconds with smooth fading
+    # Step 4: Show red border overlay
+    print("[4/5] Showing smooth fading red border overlay...")
+    print(f"  → Watch the {config.app_name} window - a smooth pulsing red border will appear!")
+    show_highlight_overlay(rect, duration=2.0)
     print()
     
-    # Step 3.5: Take screenshot of the window
-    print("[3.5/5] Taking screenshot of the cmd.exe window...")
+    # Step 4.5: Take screenshot of the window
+    print(f"[4.5/5] Taking screenshot of the {config.app_name} window...")
     screenshot_path = None
     try:
         from datetime import datetime
@@ -504,7 +919,8 @@ def main():
         
         # Generate filename with timestamp
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        screenshot_filename = f"cmd_window_{timestamp}.png"
+        app_name_safe = config.app_name.replace(" ", "_").lower()
+        screenshot_filename = f"{app_name_safe}_{timestamp}.png"
         screenshot_path = screenshots_dir / screenshot_filename
         
         # Take screenshot of the window region
@@ -539,8 +955,8 @@ def main():
     
     print()
     
-    # Step 4: Template matching using saved screenshot
-    print("[4/5] Searching for logo pattern in screenshot...")
+    # Step 5: Template matching using saved screenshot
+    print(f"[5/5] Searching for '{config.logo_filename}' pattern in screenshot...")
     
     if screenshot_path is None or not screenshot_path.exists():
         print("  ✗ Cannot perform template matching - screenshot not available")
@@ -554,34 +970,34 @@ def main():
     templates_dir = Path("templates")
     templates_dir.mkdir(exist_ok=True)
     
-    # Use hardcoded logo.png filename
-    logo_path = templates_dir / "logo.png"
+    # Use logo filename from config
+    logo_path = templates_dir / config.logo_filename
     
     # Perform pattern matching on the saved screenshot
     coords = find_pattern_in_screenshot(
         screenshot_path=screenshot_path,
         template_path=logo_path,
         window_rect=rect,
-        threshold=0.8  # Slightly lower threshold for better matching
+        threshold=config.match_threshold
     )
     
     print()
     
     if coords is None:
-        print("ℹ Logo pattern not found in screenshot")
+        print(f"ℹ '{config.logo_filename}' pattern not found in screenshot")
         print(f"  To test this feature:")
         print(f"  1. Open the screenshot: {screenshot_path.absolute()}")
-        print(f"  2. Crop a small recognizable part (like an icon or text)")
+        print(f"  2. Crop a small recognizable part you want to find")
         print(f"  3. Save it as: {logo_path.absolute()}")
-        print(f"  4. Run the script again")
+        print(f"  4. Run the script again with --app {app_mode}")
         print()
         print("=" * 60)
-        print("Demo completed - ready for logo testing!")
+        print("Demo completed - ready for testing!")
         print("=" * 60)
         return
     
-    # Step 5: Move mouse to the found pattern
-    print("[5/5] Moving mouse to pattern location...")
+    # Step 6: Move mouse to the found pattern
+    print(f"[5.5/5] Moving mouse to pattern location...")
     x, y = coords
     
     try:
@@ -603,10 +1019,32 @@ def main():
     
     print()
     print("=" * 60)
-    print("Demo completed successfully!")
-    print("Pattern found and mouse positioned!")
+    print(f"✓ Demo completed successfully!")
+    print(f"✓ Pattern found and mouse positioned!")
     print("=" * 60)
 
 
 if __name__ == "__main__":
-    main()
+    # Parse command line arguments
+    parser = argparse.ArgumentParser(
+        description="Windows Image-based UI Automation Demo",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  python demo_image_ui.py              # Run with cmd.exe (default)
+  python demo_image_ui.py --app cmd    # Run with cmd.exe
+  python demo_image_ui.py --app comet  # Run with Comet Browser
+        """
+    )
+    
+    parser.add_argument(
+        "--app",
+        choices=list(CONFIGS.keys()),
+        default="cmd",
+        help="Application to automate (default: cmd)"
+    )
+    
+    args = parser.parse_args()
+    
+    # Run main with selected application mode
+    main(app_mode=args.app)
